@@ -1,10 +1,11 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.1
+# بوت الفاتحون على الموبايل - نسخة 1.3 (تشخيص + استنى لحد ما اللعبة تفتح)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
 # بعد git clone القوالب بتتفكّ لوحدها أول تشغيل من templates_b64.py
 # شغّله بـ:  python phone-03-bot.py
+# بعد التشغيل ابعت ملفات مجلد debug عشان نشوف اللي البوت شافه بالظبط
 
 import subprocess
 import os
@@ -17,6 +18,7 @@ from PIL import Image
 
 ADB = "adb"
 TEMPLATES_DIR = "templates"
+DEBUG_DIR = "debug"
 
 # أماكن ثابتة على شاشة 1200x1920
 TASKS_BTN   = (694, 1770)  # زرار المهام في الشريط السفلي
@@ -27,11 +29,31 @@ DAILY_TAB   = (595, 237)   # تبويب المهام اليومية (لو مش �
 # منطقة النص جوه صور الأزرار الكاملة (x1, y1, x2, y2)
 CHECKIN_BAND = (148, 26, 268, 72)
 
+# مقاسات بديلة للمطابقة (لو شاشة الموبايل بتعرض اللعبة بمقاس مختلف شوية)
+SCALES = (1.0, 1.06, 0.94, 1.12, 0.88)
+
 _tpl_cache = {}
+_dbg_lines = []
 
 
-def template(name):
-    if name not in _tpl_cache:
+def dbg(msg):
+    line = time.strftime("%H:%M:%S") + " " + msg
+    _dbg_lines.append(line)
+    print(line)
+
+
+def flush_debug():
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        with open(os.path.join(DEBUG_DIR, "log.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(_dbg_lines) + "\n")
+    except Exception:
+        pass
+
+
+def template(name, scale=1.0):
+    key = (name, scale)
+    if key not in _tpl_cache:
         path = None
         for d in (TEMPLATES_DIR, "."):
             p = os.path.join(d, name)
@@ -40,15 +62,32 @@ def template(name):
                 break
         if path is None:
             raise RuntimeError("مفيش صورة القالب: " + name)
-        _tpl_cache[name] = np.asarray(Image.open(path).convert("L"), dtype=np.float32)
-    return _tpl_cache[name]
+        img = Image.open(path).convert("L")
+        if scale != 1.0:
+            w, h = img.size
+            img = img.resize((max(1, int(round(w * scale))),
+                              max(1, int(round(h * scale)))))
+        _tpl_cache[key] = np.asarray(img, dtype=np.float32)
+    return _tpl_cache[key]
 
 
-def shot():
+def shot(save_as=None):
     r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=30)
     if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
         raise RuntimeError("التصوير فشل - أعد adb connect من ملف التجهيز")
-    return np.asarray(Image.open(io.BytesIO(r.stdout)).convert("L"), dtype=np.float32)
+    img = Image.open(io.BytesIO(r.stdout)).convert("L")
+    if save_as:
+        try:
+            os.makedirs(DEBUG_DIR, exist_ok=True)
+            img.save(os.path.join(DEBUG_DIR, save_as))
+        except Exception:
+            pass
+    return np.asarray(img, dtype=np.float32)
+
+
+def screen_size():
+    r = subprocess.run([ADB, "shell", "wm", "size"], capture_output=True, timeout=10)
+    return r.stdout.decode("utf-8", "replace").strip()
 
 
 def _window_sums(x, h, w):
@@ -90,9 +129,9 @@ def ncc_score(a, b):
     return float((az * bz).sum() / (an * bn))
 
 
-def find_all(screen, tpl_name, threshold, limit=6):
-    """يرجع قائمة (x, y, score) لأماكن القالب - x,y ركن الشمال فوق"""
-    tpl = template(tpl_name)
+def find_all_scaled(screen, tpl_name, threshold, scale, limit=6):
+    """يرجع قائمة (x, y, score, scale) لأماكن القالب على مقاس واحد"""
+    tpl = template(tpl_name, scale)
     m = ncc_map(screen, tpl)
     if m is None:
         return []
@@ -104,51 +143,84 @@ def find_all(screen, tpl_name, threshold, limit=6):
         score = float(work[iy, ix])
         if score < threshold:
             break
-        out.append((int(ix), int(iy), score))
+        out.append((int(ix), int(iy), score, scale))
         y1, y2 = max(0, iy - h), min(work.shape[0], iy + h)
         x1, x2 = max(0, ix - w), min(work.shape[1], ix + w)
         work[y1:y2, x1:x2] = -1
     return out
 
 
-def find_one(screen, tpl_name, threshold):
-    c = find_all(screen, tpl_name, threshold, limit=1)
-    return c[0] if c else None
+def best_match(screen, tpl_name, scales=SCALES):
+    """أحسن نتيجة للقالب عبر كل المقاسات: (score, x, y, scale) أو None"""
+    best = None
+    for s in scales:
+        tpl = template(tpl_name, s)
+        m = ncc_map(screen, tpl)
+        if m is None:
+            continue
+        iy, ix = np.unravel_index(np.argmax(m), m.shape)
+        sc = float(m[iy, ix])
+        if best is None or sc > best[0]:
+            best = (sc, int(ix), int(iy), s)
+    return best
 
 
-def find_button(screen, full_name, txt_name, band, thr_full=0.72, thr_txt=0.80,
-                min_x=None, max_x=None):
-    """مرحلتين: يلاقي الزرار كامل وبعدين يتأكد من النص اللي عليه"""
-    full = template(full_name)
-    txt = template(txt_name)
-    fh, fw = full.shape
-    th, tw = txt.shape
-    bx1, by1, bx2, by2 = band
-    if (bx2 - bx1) != tw or (by2 - by1) != th:
-        raise RuntimeError("مقاس النص مش مطابق للقالب: " + txt_name)
-    for (x, y, score) in find_all(screen, full_name, thr_full):
-        cx, cy = x + fw // 2, y + fh // 2
-        if min_x is not None and cx < min_x:
-            continue
-        if max_x is not None and cx > max_x:
-            continue
-        region = screen[y + by1:y + by2, x + bx1:x + bx2]
-        if region.shape != txt.shape:
-            continue
-        if ncc_score(region, txt) >= thr_txt:
-            return (cx, cy)
+def dbg_best(screen, tag, tpl_name):
+    b = best_match(screen, tpl_name)
+    if b is None:
+        dbg("debug %s %s: مفيش تطابق خالص" % (tag, tpl_name))
+    else:
+        dbg("debug %s %s: best=%.3f scale=%.2f at=(%d,%d)" % (tag, tpl_name, b[0], b[3], b[1], b[2]))
+
+
+def find_one(screen, tpl_name, threshold, scales=(1.0,)):
+    for s in scales:
+        c = find_all_scaled(screen, tpl_name, threshold, s, limit=1)
+        if c:
+            x, y, score, _ = c[0]
+            return (x, y, score, s)
     return None
 
 
-def find_istalam(screen, threshold=0.80, max_x=500):
+def find_button(screen, full_name, txt_name, band, thr_full=0.72, thr_txt=0.80,
+                min_x=None, max_x=None, scales=SCALES):
+    """مرحلتين: يلاقي الزرار كامل وبعدين يتأكد من النص اللي عليه"""
+    bx1, by1, bx2, by2 = band
+    best_dbg = None
+    for s in scales:
+        full = template(full_name, s)
+        txt = template(txt_name, s)
+        fh, fw = full.shape
+        th, tw = txt.shape
+        sband = (int(round(bx1 * s)), int(round(by1 * s)),
+                 int(round(bx2 * s)), int(round(by2 * s)))
+        if (sband[2] - sband[0]) != tw or (sband[3] - sband[1]) != th:
+            continue
+        for (x, y, score, _) in find_all_scaled(screen, full_name, thr_full, s):
+            cx, cy = x + fw // 2, y + fh // 2
+            if best_dbg is None or score > best_dbg:
+                best_dbg = score
+            if min_x is not None and cx < min_x:
+                continue
+            if max_x is not None and cx > max_x:
+                continue
+            region = screen[y + sband[1]:y + sband[3], x + sband[0]:x + sband[2]]
+            if region.shape != txt.shape:
+                continue
+            if ncc_score(region, txt) >= thr_txt:
+                return (cx, cy)
+    return None
+
+
+def find_istalam(screen, threshold=0.80, max_x=500, scales=SCALES):
     """يلاقي أزرار إستلام عن طريق النص نفسه (مش شكل الزرار) عشان الأزرار مقاساتها بتتغير.
     النص بيميزها عن أزرار الفلوس: متدوسش أبدًا على حاجة عليها سعر."""
-    tpl = template("tpl-istalam-txt.png")
-    th, tw = tpl.shape
-    for (x, y, score) in find_all(screen, "tpl-istalam-txt.png", threshold):
-        cx, cy = x + tw // 2, y + th // 2
-        if cx <= max_x:
-            return (cx, cy)
+    for s in scales:
+        th, tw = template("tpl-istalam-txt.png", s).shape
+        for (x, y, score, _) in find_all_scaled(screen, "tpl-istalam-txt.png", threshold, s):
+            cx, cy = x + tw // 2, y + th // 2
+            if cx <= max_x:
+                return (cx, cy)
     return None
 
 
@@ -160,14 +232,32 @@ def back():
     subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=10)
 
 
-def tap_template(tpl_name, threshold=0.85, wait_after=2):
-    found = find_one(shot(), tpl_name, threshold)
+def tap_template(screen, tpl_name, threshold=0.85, wait_after=2, scales=SCALES):
+    found = find_one(screen, tpl_name, threshold, scales)
     if found is None:
         return False
-    h, w = template(tpl_name).shape
-    tap(found[0] + w // 2, found[1] + h // 2)
+    x, y, score, s = found
+    h, w = template(tpl_name, s).shape
+    tap(x + w // 2, y + h // 2)
     time.sleep(wait_after)
     return True
+
+
+def wait_screen(tpl_name, threshold, tries=3, delay=2, scales=SCALES, tag=""):
+    """يستنى شاشة تظهر: يرجع (screen, found_bool)"""
+    s = None
+    for i in range(tries):
+        s = shot()
+        b = best_match(s, tpl_name, scales)
+        if b:
+            dbg("debug %s %s try%d: best=%.3f scale=%.2f at=(%d,%d)"
+                % (tag, tpl_name, i + 1, b[0], b[3], b[1], b[2]))
+            if b[0] >= threshold:
+                return s, True
+        else:
+            dbg("debug %s %s try%d: مفيش تطابق" % (tag, tpl_name, i + 1))
+        time.sleep(delay)
+    return s, False
 
 
 def leave_screen(anchor_full):
@@ -179,9 +269,36 @@ def leave_screen(anchor_full):
         time.sleep(1)
 
 
+def wait_for_home(timeout=180, poll=4):
+    """يستنى لحد ما الشاشة الرئيسية تظهر (اللعبة بتاخد وقت في التحميل)"""
+    deadline = time.time() + timeout
+    n = 0
+    while time.time() < deadline:
+        n += 1
+        s = shot()
+        b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
+        if b:
+            dbg("debug home poll%d: best=%.3f scale=%.2f at=(%d,%d)" % (n, b[0], b[3], b[1], b[2]))
+            if b[0] >= 0.85:
+                print("اللعبة فتحت على الشاشة الرئيسية")
+                return True
+        time.sleep(poll)
+    shot("00-timeout.png")
+    return False
+
+
 def run_once():
+    s0 = shot("00-start.png")
+    dbg("debug screen: " + screen_size() + " shot-shape=%dx%d" % (s0.shape[1], s0.shape[0]))
+    if not wait_for_home():
+        print("اللعبة مفتحتش على الشاشة الرئيسية في ٣ دقايق - افتحها واستنى التحميل يخلص وجرب تاني")
+        return
+    s0 = shot("01-home.png")
+    dbg_best(s0, "start", "tpl-close-x.png")
+    dbg_best(s0, "start", "tpl-tab-daily.png")
+
     # 1) قفل نافذة المظروف لو مفتوحة
-    if tap_template("tpl-close-x.png"):
+    if tap_template(s0, "tpl-close-x.png"):
         print("قفلت نافذة المظروف")
 
     # 2) التسجيل اليومي
@@ -189,7 +306,9 @@ def run_once():
     time.sleep(3)
     tap(*CHECKIN_TAB)
     time.sleep(2)
-    pos = find_button(shot(), "tpl-checkin.png", "tpl-checkin-txt.png",
+    s1 = shot("10-gifts.png")
+    dbg_best(s1, "gifts", "tpl-checkin.png")
+    pos = find_button(s1, "tpl-checkin.png", "tpl-checkin-txt.png",
                       CHECKIN_BAND, min_x=700)
     if pos:
         tap(*pos)
@@ -199,14 +318,26 @@ def run_once():
         print("زرار التسجيل مش موجود (غالبًا سجلت النهارده)")
     leave_screen("tpl-checkin.png")
 
-    # 3) شاشة المهام اليومية
-    tap(*TASKS_BTN)
-    time.sleep(3)
-    if find_one(shot(), "tpl-tab-daily.png", 0.80) is None:
-        tap(*DAILY_TAB)
+    # 3) شاشة المهام اليومية (مع إعادة محاولة)
+    opened = False
+    for attempt in range(2):
+        tap(*TASKS_BTN)
+        time.sleep(3)
+        s2, ok = wait_screen("tpl-tab-daily.png", 0.78, tries=2, delay=2, tag="tasks")
+        if not ok:
+            tap(*DAILY_TAB)
+            time.sleep(2)
+            s2, ok = wait_screen("tpl-tab-daily.png", 0.78, tries=2, delay=2, tag="tasks-after-tab")
+        if ok:
+            opened = True
+            break
+        back()
         time.sleep(2)
-    if find_one(shot(), "tpl-tab-daily.png", 0.80) is None:
-        print("مقدرتش أفتح شاشة المهام اليومية")
+    s2 = shot("20-tasks.png")
+    dbg_best(s2, "tasks-final", "tpl-tab-daily.png")
+    dbg_best(s2, "tasks-final", "tpl-istalam-txt.png")
+    if not opened:
+        print("مقدرتش أفتح شاشة المهام اليومية - ابعت ملفات مجلد debug")
         return
 
     # 4) استلام مكافآت المهام الجاهزة (نص إستلام بس - مستحيل يطابق زرار عليه سعر)
@@ -242,6 +373,9 @@ def main():
         run_once()
     except RuntimeError as e:
         print(str(e))
+    finally:
+        flush_debug()
+    print("ملفات التشخيص في مجلد debug - ابعت debug/log.txt والصور لو حاجة مشتغلتش")
 
 
 if __name__ == "__main__":
