@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.4 (يصلّح اتجاه الشاشة لو مقلوبة)
+# بوت الفاتحون على الموبايل - نسخة 1.5 (يقفل النوافذ المنبثقة قبل الشاشة الرئيسية)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -317,13 +317,48 @@ def leave_screen(anchor_full):
         time.sleep(1)
 
 
+def close_popups(s):
+    """يقفل أي نافذة منبثقة معروفة (مظروف أو عرض ترويجي).
+    أمان: بيدوس على علامة X بالظبط - أبدًا على أي زرار تاني في النافذة، وزرار الشراء بعيد عن X."""
+    for tpl in ("tpl-close-x.png", "tpl-popup-x.png"):
+        found = find_one(s, tpl, 0.85, scales=(1.0, 1.06, 0.94))
+        if found:
+            x, y, score, sc = found
+            h, w = template(tpl, sc).shape
+            dbg("debug popup: لقيت %s score=%.2f مركز=(%d,%d)" % (tpl, score, x + w // 2, y + h // 2))
+            tap(x + w // 2, y + h // 2)
+            return True
+    return False
+
+
+def any_popup(s):
+    for tpl in ("tpl-close-x.png", "tpl-popup-x.png"):
+        if find_one(s, tpl, 0.85, scales=(1.0,)):
+            return True
+    return False
+
+
 def wait_for_home(timeout=180, poll=4):
-    """يستنى لحد ما الشاشة الرئيسية تظهر (اللعبة بتاخد وقت في التحميل)"""
+    """يستنى لحد ما الشاشة الرئيسية تظهر، ويقفل أي نافذة منبثقة في الطريق"""
     deadline = time.time() + timeout
     n = 0
+    x_strikes = 0
     while time.time() < deadline:
         n += 1
         s = shot()
+        if close_popups(s):
+            time.sleep(2)
+            if any_popup(shot()):
+                x_strikes += 1
+                if x_strikes >= 2:
+                    # علامة X واضحة بس مش بتقفل: جرب زرار Back مرة واحدة
+                    dbg("debug popup: X موجود بس النافذة لسه مفتوحة - بدوس Back")
+                    back()
+                    x_strikes = 0
+                    time.sleep(2)
+            else:
+                x_strikes = 0
+            continue
         b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
         if b:
             dbg("debug home poll%d: best=%.3f scale=%.2f at=(%d,%d)" % (n, b[0], b[3], b[1], b[2]))
