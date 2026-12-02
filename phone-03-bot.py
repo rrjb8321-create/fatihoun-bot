@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.3 (تشخيص + استنى لحد ما اللعبة تفتح)
+# بوت الفاتحون على الموبايل - نسخة 1.4 (يصلّح اتجاه الشاشة لو مقلوبة)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -34,6 +34,7 @@ SCALES = (1.0, 1.06, 0.94, 1.12, 0.88)
 
 _tpl_cache = {}
 _dbg_lines = []
+_ROTATE = 0  # تصحيح اتجاه لقطة screencap: 0=بدون، 1 أو 3 = تدوير 90 درجة
 
 
 def dbg(msg):
@@ -76,6 +77,8 @@ def shot(save_as=None):
     if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
         raise RuntimeError("التصوير فشل - أعد adb connect من ملف التجهيز")
     img = Image.open(io.BytesIO(r.stdout)).convert("L")
+    if _ROTATE:
+        img = img.transpose(Image.ROTATE_90 if _ROTATE == 1 else Image.ROTATE_270)
     if save_as:
         try:
             os.makedirs(DEBUG_DIR, exist_ok=True)
@@ -88,6 +91,51 @@ def shot(save_as=None):
 def screen_size():
     r = subprocess.run([ADB, "shell", "wm", "size"], capture_output=True, timeout=10)
     return r.stdout.decode("utf-8", "replace").strip()
+
+
+def device_info():
+    """يسجّل التطبيق اللي في المقدمة واتجاه الشاشة الحالي"""
+    r = subprocess.run([ADB, "shell", "dumpsys", "window"], capture_output=True, timeout=20)
+    txt = r.stdout.decode("utf-8", "replace")
+    for line in txt.splitlines():
+        if "mCurrentFocus" in line or "mCurrentRotation" in line or "SurfaceOrientation" in line:
+            dbg("debug device: " + line.strip())
+    r = subprocess.run([ADB, "shell", "dumpsys", "activity", "lru"], capture_output=True, timeout=20)
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        if "topResumedActivity" in line.lower() or "mResumedActivity" in line:
+            dbg("debug device: " + line.strip())
+            break
+
+
+def fix_orientation(screen):
+    """لو اللقطة أفقية والمتوقع رأسي: حاول يثبّت الجهاز على رأسي، ولو مرفض دوّر الصورة نفسها.
+    يرجع اللقطة الجاهزة بعد التصحيح."""
+    global _ROTATE
+    H, W = screen.shape
+    if W <= H:
+        return screen  # رأسي زي المتوقع
+    dbg("debug orientation: اللقطة أفقية %dx%d - بحاول أثبّت الجهاز رأسي" % (W, H))
+    subprocess.run([ADB, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], timeout=10)
+    subprocess.run([ADB, "shell", "settings", "put", "system", "user_rotation", "0"], timeout=10)
+    time.sleep(3)
+    s2 = shot()
+    H2, W2 = s2.shape
+    if W2 <= H2:
+        dbg("debug orientation: الجهاز اتحوّل رأسي %dx%d" % (W2, H2))
+        return s2
+    # الجهاز رفض يتحوّل: دوّر الصورة وجرب الاتجاهين، واختار اللي القالب بيطابق فيه أحسن
+    import numpy as _np
+    best_k, best_sc = 1, -1.0
+    for k in (1, 3):
+        rot = _np.rot90(s2, k).copy()
+        b = best_match(rot, "tpl-home-tasks.png", scales=(1.0,))
+        sc = b[0] if b else -1.0
+        dbg("debug orientation: rot90 k=%d home-best=%.3f" % (k, sc))
+        if sc > best_sc:
+            best_k, best_sc = k, sc
+    _ROTATE = best_k
+    dbg("debug orientation: هدوّر كل لقطة k=%d (score=%.3f)" % (best_k, best_sc))
+    return _np.rot90(s2, best_k).copy()
 
 
 def _window_sums(x, h, w):
@@ -288,8 +336,13 @@ def wait_for_home(timeout=180, poll=4):
 
 
 def run_once():
-    s0 = shot("00-start.png")
+    s0 = shot()
     dbg("debug screen: " + screen_size() + " shot-shape=%dx%d" % (s0.shape[1], s0.shape[0]))
+    device_info()
+    s0 = fix_orientation(s0)
+    if _ROTATE:
+        dbg("debug screen after-rotate: %dx%d" % (s0.shape[1], s0.shape[0]))
+    shot("00-start.png")
     if not wait_for_home():
         print("اللعبة مفتحتش على الشاشة الرئيسية في ٣ دقايق - افتحها واستنى التحميل يخلص وجرب تاني")
         return
