@@ -1,0 +1,23 @@
+التجهيز (مرة واحدة بس)
+
+1) حمّل أدوات ADB من جوجل من اللينك ده:
+   https://dl.google.com/android/repository/platform-tools-latest-windows.zip
+   وفك الضغط بحيث يبقى الملف adb.exe في المسار ده بالظبط:
+   C:\platform-tools\adb.exe
+
+2) حمّل بايثون من python.org وثبّته، وعلّم صح على خانة:
+   "Add python.exe to PATH"
+
+3) افتح موجه الأوامر (Command Prompt) ونفّذ الأوامر دي، كل واحد لوحده:
+
+python --version
+
+pip install opencv-python numpy
+
+4) حوّل أسماء ملفات البوت من .txt لـ .py (واتساب بيغير الامتداد):
+   bot-02-connect.txt    ->    bot-02-connect.py
+   bot-03-screenshot.txt ->    bot-03-screenshot.py
+   bot-04-tap.txt        ->    bot-04-tap.py
+
+ملحوظة: السكربتات بتفترض إن adb.exe في C:\platform-tools\adb.exe
+لو فكيت الضغط في مكان تاني، عدّل السطر اللي فيه ADB_PATH في أول كل سكربت.
