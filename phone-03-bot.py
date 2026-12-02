@@ -1,8 +1,9 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1
+# بوت الفاتحون على الموبايل - نسخة 1.1
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
+# بعد git clone القوالب بتتفكّ لوحدها أول تشغيل من templates_b64.py
 # شغّله بـ:  python phone-03-bot.py
 
 import subprocess
@@ -221,7 +222,19 @@ def run_once():
     print("خلص المهام.")
 
 
+def _bootstrap_templates():
+    """بعد git clone: فكّ صور القوالب من templates_b64.py لو الملفات مش موجودة"""
+    try:
+        import templates_b64
+    except ImportError:
+        return []
+    return templates_b64.ensure_templates(".")
+
+
 def main():
+    written = _bootstrap_templates()
+    if written:
+        print("فكيت " + str(len(written)) + " قوالب من الملف المضمّن")
     if not os.path.isdir(TEMPLATES_DIR) and not os.path.exists("tpl-close-x.png"):
         print("مفيش صور القوالب - نزّل ملفات tpl-*.png جنب السكربت الأول")
         sys.exit(1)
