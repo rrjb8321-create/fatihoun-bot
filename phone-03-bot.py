@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.6 (يرجع للرئيسية بعد التسجيل قبل فتح المهام)
+# بوت الفاتحون على الموبايل - نسخة 1.7 (بيستلم جوائز الترقية كمان)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -424,6 +424,34 @@ def run_once():
         shot("15-after-checkin.png")
     else:
         print("زرار التسجيل مش موجود (غالبًا سجلت النهارده)")
+    # 2ب) تبويب جوائز الترقية (لو موجود): افتحه واستلم اللي جاهز
+    s = shot()
+    if close_popups(s):
+        time.sleep(2)
+        s = shot()
+    t = find_one(s, "tpl-tab-tarqia.png", 0.80, scales=SCALES)
+    if t:
+        x, y, score, sc = t
+        h, w = template("tpl-tab-tarqia.png", sc).shape
+        dbg("debug tarqia: tab best=%.2f scale=%.2f at=(%d,%d)" % (score, sc, x, y))
+        tap(x + w // 2, y + h // 2)
+        time.sleep(3)
+        s = shot("18-tarqia.png")
+        for _ in range(6):
+            pos = find_istalam(s)
+            if pos is None:
+                if close_popups(s):
+                    time.sleep(2)
+                    s = shot()
+                    continue
+                break
+            tap(*pos)
+            print("استلمت جائزة ترقية")
+            time.sleep(3)
+            s = shot()
+    else:
+        dbg("debug tarqia: التبويب مش موجود في شاشة الهدايا")
+
     if not return_to_home():
         print("مقدرتش أرجع للشاشة الرئيسية بعد التسجيل - ابعت ملفات مجلد debug")
         return
