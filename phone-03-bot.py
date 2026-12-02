@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.9 (بيصوّر شاشة التحميل لو وقفت)
+# بوت الفاتحون على الموبايل - نسخة 2.0 (شال زرار Back بتاع أندرويد خالص - اللعبة متقفلش أبدًا)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -296,8 +296,8 @@ def foreground_pkg():
 
 
 def game_back(s):
-    """يرجع خطوة لورا: يفضّل سهم الرجوع الذهبي اللي جوه اللعبة (فوق شمال).
-    Android Back آخر حل لأنه ممكن يطلع من اللعبة خالص لو إحنا على الرئيسية."""
+    """يرجع خطوة لورا بسهم الرجوع الذهبي اللي جوه اللعبة (فوق شمال).
+    ممنوع نستخدم زرار Back بتاع أندرويد خالص - بيطلع من اللعبة."""
     found = find_one(s, "tpl-back-arrow.png", 0.85, scales=(1.0, 1.06, 0.94))
     if found:
         x, y, score, sc = found
@@ -305,18 +305,16 @@ def game_back(s):
         dbg("debug back: سهم اللعبة score=%.2f مركز=(%d,%d)" % (score, x + w // 2, y + h // 2))
         tap(x + w // 2, y + h // 2)
         return True
-    return guarded_back(s)
+    dbg("debug back: سهم اللعبة مش موجود في الشاشة دي")
+    return False
 
 
-def guarded_back(s):
-    """يدوس Back بس لو متأكد إننا مش على الرئيسية - Back على الرئيسية بيطلع من اللعبة"""
-    b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
-    if b and b[0] >= 0.70:
-        dbg("debug back: اتمنع - قريب من الرئيسية (best=%.2f)" % b[0])
-        return False
-    dbg("debug back: مسموح (home best=%.2f)" % (b[0] if b else -1))
-    back()
-    return True
+def relaunch_game():
+    """يفتح اللعبة أو يجيبها للمقدمة - الطريقة الوحيدة المسموحة للخروج من شاشة مجهولة"""
+    dbg("debug relaunch: إعادة فتح اللعبة")
+    subprocess.run([ADB, "shell", "monkey", "-p", GAME_PKG,
+                    "-c", "android.intent.category.LAUNCHER", "1"], timeout=20)
+    time.sleep(5)
 
 
 def ensure_game():
@@ -423,10 +421,11 @@ def wait_for_home(timeout=180, poll=4):
             time.sleep(2)
             if any_popup(shot()):
                 x_strikes += 1
-                if x_strikes >= 2:
-                    # علامة X واضحة بس مش بتقفل: جرب زرار Back مرة واحدة (بأمان)
-                    dbg("debug popup: X موجود بس النافذة لسه مفتوحة - بدوس Back")
-                    game_back(shot())
+                if x_strikes >= 3:
+                    # علامة X واضحة بس مش بتقفل: جرب سهم اللعبة، ولو مفيش افتح اللعبة من الأول
+                    dbg("debug popup: X موجود بس النافذة لسه مفتوحة")
+                    if not game_back(shot()):
+                        relaunch_game()
                     x_strikes = 0
                     time.sleep(2)
             else:
@@ -443,11 +442,16 @@ def wait_for_home(timeout=180, poll=4):
     return False
 
 
-def return_to_home(timeout=60, poll=2):
-    """يرجع للشاشة الرئيسية من أي شاشة داخلية: يقفل المنبثقات، ولو مفيش يدوس Back"""
+def return_to_home(timeout=90, poll=2):
+    """يرجع للشاشة الرئيسية من أي شاشة داخلية، من غير ما يقفل اللعبة أبدًا.
+    الترتيب: منبثقة؟ اقفلها. سهم اللعبة؟ دوس عليه. شاشة مجهولة؟ استنى، وبعد ٤ محاولات افتح اللعبة من الأول."""
     deadline = time.time() + timeout
+    strikes = 0
     while time.time() < deadline:
         s = shot()
+        if foreground_pkg() != GAME_PKG:
+            relaunch_game()
+            continue
         b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
         if b:
             dbg("debug rth: home best=%.3f scale=%.2f" % (b[0], b[3]))
@@ -455,8 +459,17 @@ def return_to_home(timeout=60, poll=2):
                 return True
         if close_popups(s):
             time.sleep(2)
+            strikes = 0
             continue
-        game_back(s)
+        if game_back(s):
+            time.sleep(2)
+            strikes = 0
+            continue
+        strikes += 1
+        dbg("debug rth: لا سهم ولا منبثقة (محاولة %d)" % strikes)
+        if strikes >= 4:
+            relaunch_game()
+            return wait_for_home(timeout=120)
         time.sleep(poll)
     shot("19-rth-timeout.png")
     return False
@@ -547,7 +560,10 @@ def run_once():
         if ok:
             opened = True
             break
-        back()
+        if not game_back(shot()):
+            if not return_to_home():
+                print("مقدرتش أرجع للرئيسية قبل المهام - ابعت ملفات مجلد debug")
+                return
         time.sleep(2)
     s2 = shot("20-tasks.png")
     dbg_best(s2, "tasks-final", "tpl-tab-daily.png")
