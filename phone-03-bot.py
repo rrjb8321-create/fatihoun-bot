@@ -31,9 +31,15 @@ _tpl_cache = {}
 
 def template(name):
     if name not in _tpl_cache:
-        _tpl_cache[name] = np.asarray(
-            Image.open(os.path.join(TEMPLATES_DIR, name)).convert("L"),
-            dtype=np.float32)
+        path = None
+        for d in (TEMPLATES_DIR, "."):
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                path = p
+                break
+        if path is None:
+            raise RuntimeError("مفيش صورة القالب: " + name)
+        _tpl_cache[name] = np.asarray(Image.open(path).convert("L"), dtype=np.float32)
     return _tpl_cache[name]
 
 
@@ -216,8 +222,8 @@ def run_once():
 
 
 def main():
-    if not os.path.isdir(TEMPLATES_DIR):
-        print("مفيش مجلد templates - نزّل صور القوالب جنب السكربت الأول")
+    if not os.path.isdir(TEMPLATES_DIR) and not os.path.exists("tpl-close-x.png"):
+        print("مفيش صور القوالب - نزّل ملفات tpl-*.png جنب السكربت الأول")
         sys.exit(1)
     try:
         run_once()
