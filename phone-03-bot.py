@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.5 (يقفل النوافذ المنبثقة قبل الشاشة الرئيسية)
+# بوت الفاتحون على الموبايل - نسخة 1.6 (يرجع للرئيسية بعد التسجيل قبل فتح المهام)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -370,6 +370,25 @@ def wait_for_home(timeout=180, poll=4):
     return False
 
 
+def return_to_home(timeout=60, poll=2):
+    """يرجع للشاشة الرئيسية من أي شاشة داخلية: يقفل المنبثقات، ولو مفيش يدوس Back"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        s = shot()
+        b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
+        if b:
+            dbg("debug rth: home best=%.3f scale=%.2f" % (b[0], b[3]))
+            if b[0] >= 0.85:
+                return True
+        if close_popups(s):
+            time.sleep(2)
+            continue
+        back()
+        time.sleep(poll)
+    shot("19-rth-timeout.png")
+    return False
+
+
 def run_once():
     s0 = shot()
     dbg("debug screen: " + screen_size() + " shot-shape=%dx%d" % (s0.shape[1], s0.shape[0]))
@@ -402,15 +421,20 @@ def run_once():
         tap(*pos)
         print("سجّلت الحضور اليومي")
         time.sleep(3)
+        shot("15-after-checkin.png")
     else:
         print("زرار التسجيل مش موجود (غالبًا سجلت النهارده)")
-    leave_screen("tpl-checkin.png")
+    if not return_to_home():
+        print("مقدرتش أرجع للشاشة الرئيسية بعد التسجيل - ابعت ملفات مجلد debug")
+        return
+    shot("16-home-again.png")
 
     # 3) شاشة المهام اليومية (مع إعادة محاولة)
     opened = False
     for attempt in range(2):
         tap(*TASKS_BTN)
         time.sleep(3)
+        shot("17-tasks-try%d.png" % (attempt + 1))
         s2, ok = wait_screen("tpl-tab-daily.png", 0.78, tries=2, delay=2, tag="tasks")
         if not ok:
             tap(*DAILY_TAB)
@@ -430,8 +454,12 @@ def run_once():
 
     # 4) استلام مكافآت المهام الجاهزة (نص إستلام بس - مستحيل يطابق زرار عليه سعر)
     for _ in range(8):
-        pos = find_istalam(shot())
+        s = shot()
+        pos = find_istalam(s)
         if pos is None:
+            if close_popups(s):
+                time.sleep(2)
+                continue
             break
         tap(*pos)
         print("استلمت مكافأة مهمة")
