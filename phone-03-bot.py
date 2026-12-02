@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.8 (مابيدوسش Back وهو على الرئيسية + بيفتح اللعبة لو خرجت)
+# بوت الفاتحون على الموبايل - نسخة 1.9 (بيصوّر شاشة التحميل لو وقفت)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -400,8 +400,21 @@ def wait_for_home(timeout=180, poll=4):
     while time.time() < deadline:
         n += 1
         s = shot()
+        if n % 5 == 1:
+            # صوّر شاشة الانتظار كل شوية: لو اللعبة وقفت على شاشة تحميل هنشوفها
+            try:
+                os.makedirs(DEBUG_DIR, exist_ok=True)
+                Image.fromarray(s.astype(np.uint8)).save(
+                    os.path.join(DEBUG_DIR, "0%d-poll.png" % min(n // 5, 8)))
+            except Exception:
+                pass
         if foreground_pkg() != GAME_PKG:
             dbg("debug fg: اللعبة مش في المقدمة - بفتحها تاني")
+            try:
+                os.makedirs(DEBUG_DIR, exist_ok=True)
+                Image.fromarray(s.astype(np.uint8)).save(os.path.join(DEBUG_DIR, "09-fg-lost.png"))
+            except Exception:
+                pass
             subprocess.run([ADB, "shell", "monkey", "-p", GAME_PKG,
                             "-c", "android.intent.category.LAUNCHER", "1"], timeout=20)
             time.sleep(5)
