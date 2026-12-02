@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 2.1 (بيصحّي الشاشة ويفتح اللعبة لوحده + شال Back خالص)
+# بوت الفاتحون على الموبايل - نسخة 2.2 (بيصحّي الشاشة من غير ما يغيّر أي إعداد في النظام + شال Back خالص)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -334,24 +334,31 @@ def wake_and_unlock():
         time.sleep(1)
 
 
-def keep_screen_on():
-    """يخلي الشاشة نايمة أبطأ طول مدة التشغيل (١٠ دقايق) ويرجع القيمة القديمة"""
+def ensure_game_ready():
+    """يتأكد إن اللعبة في المقدمة قبل أي خطوة مهمة.
+    لو التركيز راح لتطبيق تاني (المستخدم فتح واتساب مثلًا)، بيرجّع اللعبة
+    ويستنى الشاشة الرئيسية قبل ما ندوس على أي زرار."""
+    if foreground_pkg() == GAME_PKG:
+        return True
+    dbg("debug fg: اللعبة مش في المقدمة قبل الخطوة - برجّعها")
+    relaunch_game()
+    return wait_for_home()
+
+
+_LAST_POKE = [0.0]
+
+
+def poke_screen():
+    """يمدّ عداد إطفاء الشاشة من غير ما يغيّر أي إعداد في النظام:
+    بيبعت زرار وهمي كل ٢٠ ثانية كأن المستخدم لمس الشاشة، فالشاشة متطفيش في نص الشغل.
+    مفيش أي إعداد بيتغيّر، فمفيش حاجة محتاجة ترجع لو البوت اتقفل بالقوة."""
+    if time.time() - _LAST_POKE[0] < 20:
+        return
+    _LAST_POKE[0] = time.time()
     try:
-        r = subprocess.run([ADB, "shell", "settings", "get", "system", "screen_off_timeout"],
-                           capture_output=True, timeout=10)
-        old = r.stdout.decode("utf-8", "replace").strip()
-        subprocess.run([ADB, "shell", "settings", "put", "system", "screen_off_timeout", "600000"], timeout=10)
-        return old
+        subprocess.run([ADB, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout=10)
     except Exception:
-        return None
-
-
-def restore_screen_timeout(old):
-    if old and old.isdigit():
-        try:
-            subprocess.run([ADB, "shell", "settings", "put", "system", "screen_off_timeout", old], timeout=10)
-        except Exception:
-            pass
+        pass
 
 
 def relaunch_game():
@@ -442,6 +449,7 @@ def wait_for_home(timeout=180, poll=4):
     x_strikes = 0
     while time.time() < deadline:
         n += 1
+        poke_screen()
         s = shot()
         if n % 5 == 1:
             # صوّر شاشة الانتظار كل شوية: لو اللعبة وقفت على شاشة تحميل هنشوفها
@@ -493,6 +501,7 @@ def return_to_home(timeout=90, poll=2):
     deadline = time.time() + timeout
     strikes = 0
     while time.time() < deadline:
+        poke_screen()
         s = shot()
         if foreground_pkg() != GAME_PKG:
             relaunch_game()
@@ -541,6 +550,9 @@ def run_once():
         print("قفلت نافذة المظروف")
 
     # 2) التسجيل اليومي
+    if not ensure_game_ready():
+        print("مقدرتش أرجّع اللعبة للمقدمة قبل التسجيل - ابعت debug/log.txt")
+        return
     tap(*GIFTS_LAMP)
     time.sleep(3)
     tap(*CHECKIN_TAB)
@@ -594,6 +606,9 @@ def run_once():
     for attempt in range(2):
         if not ensure_game():
             print("اللعبة مش راضية تفتح - ابعت ملفات مجلد debug")
+            return
+        if not ensure_game_ready():
+            print("مقدرتش أرجّع اللعبة للمقدمة قبل المهام - ابعت debug/log.txt")
             return
         tap(*TASKS_BTN)
         time.sleep(3)
@@ -651,17 +666,16 @@ def main():
     if not os.path.isdir(TEMPLATES_DIR) and not os.path.exists("tpl-close-x.png"):
         print("مفيش صور القوالب - نزّل ملفات tpl-*.png جنب السكربت الأول")
         sys.exit(1)
-    old_timeout = keep_screen_on()
     try:
         run_once()
     except RuntimeError as e:
         print(str(e))
     finally:
-        restore_screen_timeout(old_timeout)
         flush_debug()
     print("ملفات التشخيص في مجلد debug - ابعت debug/log.txt والصور لو حاجة مشتغلتش")
 
 
 if __name__ == "__main__":
     main()
+
 
