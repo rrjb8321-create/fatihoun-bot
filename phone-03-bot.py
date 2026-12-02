@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 1.7 (بيستلم جوائز الترقية كمان)
+# بوت الفاتحون على الموبايل - نسخة 1.8 (مابيدوسش Back وهو على الرئيسية + بيفتح اللعبة لو خرجت)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -19,6 +19,7 @@ from PIL import Image
 ADB = "adb"
 TEMPLATES_DIR = "templates"
 DEBUG_DIR = "debug"
+GAME_PKG = "com.igg.android.conquerors"  # اسم حزمة اللعبة (من dumpsys)
 
 # أماكن ثابتة على شاشة 1200x1920
 TASKS_BTN   = (694, 1770)  # زرار المهام في الشريط السفلي
@@ -280,6 +281,57 @@ def back():
     subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=10)
 
 
+def foreground_pkg():
+    """يرجع GAME_PKG لو اللعبة في المقدمة، وغير كده وصف التركيز الحالي أو None"""
+    try:
+        r = subprocess.run([ADB, "shell", "dumpsys", "window"], capture_output=True, timeout=20)
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if "mCurrentFocus" in line:
+                if GAME_PKG in line:
+                    return GAME_PKG
+                return line.strip()
+    except Exception:
+        pass
+    return None
+
+
+def game_back(s):
+    """يرجع خطوة لورا: يفضّل سهم الرجوع الذهبي اللي جوه اللعبة (فوق شمال).
+    Android Back آخر حل لأنه ممكن يطلع من اللعبة خالص لو إحنا على الرئيسية."""
+    found = find_one(s, "tpl-back-arrow.png", 0.85, scales=(1.0, 1.06, 0.94))
+    if found:
+        x, y, score, sc = found
+        h, w = template("tpl-back-arrow.png", sc).shape
+        dbg("debug back: سهم اللعبة score=%.2f مركز=(%d,%d)" % (score, x + w // 2, y + h // 2))
+        tap(x + w // 2, y + h // 2)
+        return True
+    return guarded_back(s)
+
+
+def guarded_back(s):
+    """يدوس Back بس لو متأكد إننا مش على الرئيسية - Back على الرئيسية بيطلع من اللعبة"""
+    b = best_match(s, "tpl-home-tasks.png", scales=(1.0, 1.06, 0.94))
+    if b and b[0] >= 0.70:
+        dbg("debug back: اتمنع - قريب من الرئيسية (best=%.2f)" % b[0])
+        return False
+    dbg("debug back: مسموح (home best=%.2f)" % (b[0] if b else -1))
+    back()
+    return True
+
+
+def ensure_game():
+    """يتأكد إن اللعبة في المقدمة، ولو خرجت يفتحها تاني ويستنى الرئيسية"""
+    fg = foreground_pkg()
+    if fg == GAME_PKG:
+        return True
+    dbg("debug fg: اللعبة مش في المقدمة: " + str(fg))
+    print("اللعبة قفلت - بفتحها تاني")
+    subprocess.run([ADB, "shell", "monkey", "-p", GAME_PKG,
+                    "-c", "android.intent.category.LAUNCHER", "1"], timeout=20)
+    time.sleep(5)
+    return wait_for_home(timeout=120)
+
+
 def tap_template(screen, tpl_name, threshold=0.85, wait_after=2, scales=SCALES):
     found = find_one(screen, tpl_name, threshold, scales)
     if found is None:
@@ -309,11 +361,13 @@ def wait_screen(tpl_name, threshold, tries=3, delay=2, scales=SCALES, tag=""):
 
 
 def leave_screen(anchor_full):
-    """اطلع من الشاشة الحالية: دوس Back لحد ما الزرار المميز ليها يختفي"""
+    """اطلع من الشاشة الحالية: دوس Back لحد ما الزرار المميز ليها يختفي (بأمان)"""
     for _ in range(3):
-        if find_one(shot(), anchor_full, 0.75) is None:
+        s = shot()
+        if find_one(s, anchor_full, 0.75) is None:
             return
-        back()
+        if not game_back(s):
+            return
         time.sleep(1)
 
 
@@ -346,14 +400,20 @@ def wait_for_home(timeout=180, poll=4):
     while time.time() < deadline:
         n += 1
         s = shot()
+        if foreground_pkg() != GAME_PKG:
+            dbg("debug fg: اللعبة مش في المقدمة - بفتحها تاني")
+            subprocess.run([ADB, "shell", "monkey", "-p", GAME_PKG,
+                            "-c", "android.intent.category.LAUNCHER", "1"], timeout=20)
+            time.sleep(5)
+            continue
         if close_popups(s):
             time.sleep(2)
             if any_popup(shot()):
                 x_strikes += 1
                 if x_strikes >= 2:
-                    # علامة X واضحة بس مش بتقفل: جرب زرار Back مرة واحدة
+                    # علامة X واضحة بس مش بتقفل: جرب زرار Back مرة واحدة (بأمان)
                     dbg("debug popup: X موجود بس النافذة لسه مفتوحة - بدوس Back")
-                    back()
+                    game_back(shot())
                     x_strikes = 0
                     time.sleep(2)
             else:
@@ -383,7 +443,7 @@ def return_to_home(timeout=60, poll=2):
         if close_popups(s):
             time.sleep(2)
             continue
-        back()
+        game_back(s)
         time.sleep(poll)
     shot("19-rth-timeout.png")
     return False
@@ -460,6 +520,9 @@ def run_once():
     # 3) شاشة المهام اليومية (مع إعادة محاولة)
     opened = False
     for attempt in range(2):
+        if not ensure_game():
+            print("اللعبة مش راضية تفتح - ابعت ملفات مجلد debug")
+            return
         tap(*TASKS_BTN)
         time.sleep(3)
         shot("17-tasks-try%d.png" % (attempt + 1))
