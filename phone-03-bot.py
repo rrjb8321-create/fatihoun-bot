@@ -1,5 +1,5 @@
 # phone-03-bot.py
-# بوت الفاتحون على الموبايل - نسخة 2.0 (شال زرار Back بتاع أندرويد خالص - اللعبة متقفلش أبدًا)
+# بوت الفاتحون على الموبايل - نسخة 2.1 (بيصحّي الشاشة ويفتح اللعبة لوحده + شال Back خالص)
 # بيعمل: قفل نافذة المظروف، التسجيل اليومي، واستلام مكافآت المهام الجاهزة (إستلام)
 # أمان: زرار الاستلام بيتأكد من النص اللي عليه قبل ما يدوس، فمستحيل يدوس على زرار بفلوس
 # لازم اللعبة تكون مفتوحة على الشاشة الرئيسية قبل التشغيل
@@ -309,6 +309,51 @@ def game_back(s):
     return False
 
 
+def wake_and_unlock():
+    """يصحّي الشاشة لو مطفية ويفتح قفل الشاشة البسيط بسحب لفوق.
+    لو الموبايل متقفل بباسوورد/بصمة مش هنعرف نفتحه - لازم يكون مفتوح."""
+    try:
+        r = subprocess.run([ADB, "shell", "dumpsys", "power"], capture_output=True, timeout=20)
+        out = r.stdout.decode("utf-8", "replace")
+    except Exception:
+        out = ""
+    was_asleep = ("mWakefulness=Awake" not in out) and ("mWakefulness=1" not in out)
+    if was_asleep:
+        dbg("debug wake: الشاشة كانت مطفية - صحّيتها")
+        subprocess.run([ADB, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout=10)
+        time.sleep(2)
+    try:
+        r = subprocess.run([ADB, "shell", "dumpsys", "window"], capture_output=True, timeout=20)
+        w = r.stdout.decode("utf-8", "replace")
+    except Exception:
+        w = ""
+    locked = ("mDreamingLockscreen=true" in w) or ("mShowingLockscreen=true" in w) or ("isStatusBarKeyguard=true" in w)
+    if was_asleep or locked:
+        dbg("debug wake: بسحب لفوق عشان أفتح القفل")
+        subprocess.run([ADB, "shell", "input", "swipe", "600", "1700", "600", "600", "300"], timeout=10)
+        time.sleep(1)
+
+
+def keep_screen_on():
+    """يخلي الشاشة نايمة أبطأ طول مدة التشغيل (١٠ دقايق) ويرجع القيمة القديمة"""
+    try:
+        r = subprocess.run([ADB, "shell", "settings", "get", "system", "screen_off_timeout"],
+                           capture_output=True, timeout=10)
+        old = r.stdout.decode("utf-8", "replace").strip()
+        subprocess.run([ADB, "shell", "settings", "put", "system", "screen_off_timeout", "600000"], timeout=10)
+        return old
+    except Exception:
+        return None
+
+
+def restore_screen_timeout(old):
+    if old and old.isdigit():
+        try:
+            subprocess.run([ADB, "shell", "settings", "put", "system", "screen_off_timeout", old], timeout=10)
+        except Exception:
+            pass
+
+
 def relaunch_game():
     """يفتح اللعبة أو يجيبها للمقدمة - الطريقة الوحيدة المسموحة للخروج من شاشة مجهولة"""
     dbg("debug relaunch: إعادة فتح اللعبة")
@@ -476,6 +521,7 @@ def return_to_home(timeout=90, poll=2):
 
 
 def run_once():
+    wake_and_unlock()
     s0 = shot()
     dbg("debug screen: " + screen_size() + " shot-shape=%dx%d" % (s0.shape[1], s0.shape[0]))
     device_info()
@@ -605,14 +651,17 @@ def main():
     if not os.path.isdir(TEMPLATES_DIR) and not os.path.exists("tpl-close-x.png"):
         print("مفيش صور القوالب - نزّل ملفات tpl-*.png جنب السكربت الأول")
         sys.exit(1)
+    old_timeout = keep_screen_on()
     try:
         run_once()
     except RuntimeError as e:
         print(str(e))
     finally:
+        restore_screen_timeout(old_timeout)
         flush_debug()
     print("ملفات التشخيص في مجلد debug - ابعت debug/log.txt والصور لو حاجة مشتغلتش")
 
 
 if __name__ == "__main__":
     main()
+
